@@ -1,1 +1,65 @@
+name: Build OnePlus 7T NetHunter kernel (experimental)
 
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    steps:
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git make bc bison flex libssl-dev libelf-dev build-essential python3 unzip xz-utils curl cpio
+
+      - name: Download Android 11 kernel source
+        run: |
+          git clone --depth 1 --branch r-11.0 https://github.com/kimocoder/nethunter_kernel_oneplus7.git kernel
+          git -C kernel rev-parse HEAD
+
+      - name: Download NetHunter builder toolchains
+        run: |
+          mkdir -p toolchains/clang toolchains/gcc64 toolchains/gcc32
+          curl -fL --retry 3 https://images.kali.org/nethunter/toolchains/google_clang-10.0.4.tar.xz | tar -xJ -C toolchains/clang
+          curl -fL --retry 3 https://images.kali.org/nethunter/toolchains/google_aarch64-4.9.tar.xz | tar -xJ -C toolchains/gcc64
+          curl -fL --retry 3 https://images.kali.org/nethunter/toolchains/google_armhf-4.9.tar.xz | tar -xJ -C toolchains/gcc32
+
+      - name: Identify toolchain and defconfig
+        shell: bash
+        run: |
+          set -euo pipefail
+          CLANG=$(find "$PWD/toolchains/clang" -type f -name clang | head -n 1)
+          GCC64=$(find "$PWD/toolchains/gcc64" -type f -name 'aarch64-linux-android-gcc' | head -n 1)
+          GCC32=$(find "$PWD/toolchains/gcc32" -type f -name 'arm-linux-androideabi-gcc' | head -n 1)
+          test -n "$CLANG" && test -n "$GCC64" && test -n "$GCC32"
+          chmod +x "$CLANG" "$GCC64" "$GCC32"
+          echo "CLANG_BIN=$(dirname "$CLANG")" >> "$GITHUB_ENV"
+          echo "GCC64_PREFIX=${GCC64%gcc}" >> "$GITHUB_ENV"
+          echo "GCC32_PREFIX=${GCC32%gcc}" >> "$GITHUB_ENV"
+          printf 'Candidate defconfigs:\n'
+          find kernel/arch/arm64/configs -type f \( -iname '*sm8150*defconfig' -o -iname '*nethunter*defconfig' \) -print
+          if test -f kernel/arch/arm64/configs/vendor/sm8150_defconfig; then
+            echo 'DEFCONFIG=vendor/sm8150_defconfig' >> "$GITHUB_ENV"
+          elif test -f kernel/arch/arm64/configs/sm8150_defconfig; then
+            echo 'DEFCONFIG=sm8150_defconfig' >> "$GITHUB_ENV"
+          else
+            echo 'No verified SM8150 defconfig found; stopping rather than guessing.' >&2
+            exit 1
+          fi
+
+      - name: Build kernel image
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$CLANG_BIN:$PATH"
+          cd kernel
+          make O=out ARCH=arm64 LLVM=0 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE="$GCC64_PREFIX" CROSS_COMPILE_ARM32="$GCC32_PREFIX" "$DEFCONFIG"
+          make -j"$(nproc)" O=out ARCH=arm64 LLVM=0 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE="$GCC64_PREFIX" CROSS_COMPILE_ARM32="$GCC32_PREFIX" Image.gz-dtb
+
+      - name: Upload raw kernel image (not flashable)
+        uses: actions/upload-artifact@v4
+        with:
+          name: oneplus7t-kernel-image-experimental
+          path: kernel/out/arch/arm64/boot/Image.gz-dtb
+          if-no-files-found: error
