@@ -86,6 +86,19 @@ jobs:
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             Image.gz-dtb
 
+      - name: Upload kernel build diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-build-diagnostics
+          path: |
+            kernel/out/.config
+            kernel/out/Module.symvers
+            kernel/out/drivers/platform/msm/gsi/gsi.o
+            kernel/out/drivers/firmware/efi/libstub/string.o
+            kernel/out/drivers/firmware/efi/libstub/lib-fdt_ro.stub.o
+          if-no-files-found: ignore
+
       - name: Upload compiled kernel image
         uses: actions/upload-artifact@v4
         with:
